@@ -307,6 +307,10 @@ jobs:
             grep -q "kernelsu" ./common/drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> ./common/drivers/Makefile
             grep -q 'drivers/kernelsu/Kconfig' ./common/drivers/Kconfig || sed -i "/endmenu/i source \"drivers/kernelsu/Kconfig\"" ./common/drivers/Kconfig
             echo "FinaSU 已挂载到 drivers/kernelsu"
+            # Kbuild 从 common/out 解析 ../../drivers/kernelsu，需要在上层也挂一个软链
+            mkdir -p ./drivers
+            ln -sfn "$(realpath ./common/drivers/kernelsu)" ./drivers/kernelsu
+            echo "已在上层目录挂第二软链（供 out 目录相对路径解析）"
             cd ./FinaSU
             rm -rf .git
             KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/LyraVoid/FinaSU/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
