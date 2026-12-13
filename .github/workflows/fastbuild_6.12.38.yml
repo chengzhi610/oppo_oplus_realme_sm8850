@@ -291,10 +291,25 @@ jobs:
             sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
           elif [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
             echo "正在配置 FinaSU (LyraVoid/FinaSU)..."
-            curl -LSs "https://raw.githubusercontent.com/LyraVoid/FinaSU/refs/heads/dev/kernel/setup.sh" | bash -s dev
+            rm -rf ./FinaSU
+            git clone --depth=1 -b dev --single-branch https://github.com/LyraVoid/FinaSU.git ./FinaSU
+            # 校验克隆完整性，防止半截仓库导致编译中段诡异失败
+            for f in kernel/tools/check_susfs_inline.sh kernel/Kbuild kernel/Kconfig kernel/setup.sh kernel/Makefile; do
+              if [[ ! -f ./FinaSU/$f ]]; then
+                echo "::error::FinaSU 克隆不完整，缺少 $f，请重跑工作流"
+                exit 1
+              fi
+            done
+            chmod +x ./FinaSU/kernel/tools/check_susfs_inline.sh
+            echo "FinaSU 克隆校验通过"
+            # 手动执行 setup.sh 的集成动作（挂软链 + 改 Makefile/Kconfig）
+            ln -sfn "$(realpath ./FinaSU/kernel)" ./common/drivers/kernelsu
+            grep -q "kernelsu" ./common/drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> ./common/drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' ./common/drivers/Kconfig || sed -i "/endmenu/i source \"drivers/kernelsu/Kconfig\"" ./common/drivers/Kconfig
+            echo "FinaSU 已挂载到 drivers/kernelsu"
             cd ./FinaSU
             rm -rf .git
-            KSU_VERSION=$(expr $(git rev-list --count HEAD 2>/dev/null || echo 12000) + 30000)
+            KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/LyraVoid/FinaSU/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
           else
