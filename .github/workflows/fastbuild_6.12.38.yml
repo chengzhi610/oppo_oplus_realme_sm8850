@@ -302,9 +302,11 @@ jobs:
             done
             chmod +x ./FinaSU/kernel/tools/check_susfs_inline.sh
             echo "FinaSU 克隆校验通过"
-            # 传入官方 manager v2.0.2 签名证书（DER）的 size+sha256，否则内核不认可任何管理器
-            echo "KSU_EXPECTED_SIZE=0x2cc" >> $GITHUB_ENV
-            echo "KSU_EXPECTED_HASH=2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" >> $GITHUB_ENV
+            # 动态提取最新 release manager 的签名证书（manager 升级无需手动改工作流）
+            curl -sL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/${GITHUB_REF_NAME}/other_patch/extract_finasu_cert.py" -o extract_cert.py
+            python3 extract_cert.py | tee cert_env.txt
+            grep KSU_EXPECTED_SIZE cert_env.txt >> $GITHUB_ENV
+            grep KSU_EXPECTED_HASH cert_env.txt >> $GITHUB_ENV
             # 手动执行 setup.sh 的集成动作（挂软链 + 改 Makefile/Kconfig）
             ln -sfn "$(realpath ./FinaSU/kernel)" ./common/drivers/kernelsu
             grep -q "kernelsu" ./common/drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> ./common/drivers/Makefile
@@ -314,6 +316,19 @@ jobs:
             mkdir -p ./drivers
             ln -sfn "$(realpath ./common/drivers/kernelsu)" ./drivers/kernelsu
             echo "已在上层目录挂第二软链（供 out 目录相对路径解析）"
+            # NoMount 驱动源码集成（built-in，fs/nomount）
+            rm -rf ./NoMount
+            git clone --depth=1 https://github.com/maxsteeel/nomount.git ./NoMount
+            for f in kernel/src/nomount.c kernel/src/nomount.h kernel/src/Kconfig kernel/src/Makefile; do
+              if [[ ! -f ./NoMount/$f ]]; then
+                echo "::error::NoMount 克隆不完整，缺少 $f"
+                exit 1
+              fi
+            done
+            ln -sfn "$(realpath ./NoMount/kernel/src)" ./common/fs/nomount
+            grep -q "nomount" ./common/fs/Makefile || printf "\nobj-\$(CONFIG_NOMOUNT) += nomount/\n" >> ./common/fs/Makefile
+            grep -q 'fs/nomount/Kconfig' ./common/fs/Kconfig || sed -i "/^endmenu/i source \"fs/nomount/Kconfig\"" ./common/fs/Kconfig
+            echo "NoMount 已集成到 fs/nomount"
             cd ./FinaSU
             rm -rf .git
             KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/LyraVoid/FinaSU/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
@@ -396,6 +411,11 @@ jobs:
           echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
             echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
+          if [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            # NoMount 驱动内置进内核（keyring 通信，开机常驻，不依赖 ksud 热加载 LKM）
+            echo "CONFIG_NOMOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_KEYS=y" >> ./common/arch/arm64/configs/gki_defconfig
           fi
           # 添加对 Mountify (backslashxx/mountify) 模块的支持
           echo "CONFIG_TMPFS_XATTR=y" >> ./common/arch/arm64/configs/gki_defconfig
