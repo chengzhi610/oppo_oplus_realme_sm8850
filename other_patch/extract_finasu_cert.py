@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Extract FinaSU manager signing cert (DER) size+sha256 from the latest GitHub release APK.
 Outputs GitHub Actions env lines: KSU_EXPECTED_SIZE / KSU_EXPECTED_HASH.
-Falls back to pinned v2.0.2 values if anything fails."""
-import json, struct, hashlib, sys, urllib.request
+No fallback: on any failure the build must stop, never embed a stale cert."""
+import json, os, struct, hashlib, sys, urllib.request
 
-FALLBACK = ("0x2cc", "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458")
 API = "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest"
 
-def fail(msg):
-    print(f"::warning::cert extract: {msg}; using pinned fallback", file=sys.stderr)
-    return FALLBACK
+def die(msg):
+    print(f"::error::cert extract failed: {msg}; refusing to embed stale/hardcoded cert", file=sys.stderr)
+    sys.exit(1)
 
 def find_v2_pair(data):
     idx = data.find(b"APK Sig Block 42")
@@ -46,38 +45,34 @@ def extract_cert(signed_block_val):
     return cert
 
 def main():
-    try:
-        import os
-        req = urllib.request.Request(API, headers={
-            "Accept": "application/vnd.github+json",
-            **({"Authorization": f"Bearer {os.environ['GH_TOKEN']}"}
-               if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") else {})})
-        tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-        if tok:
-            req.add_header("Authorization", f"Bearer {tok}")
-        rel = json.load(urllib.request.urlopen(req, timeout=30))
+    tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    req = urllib.request.Request(API, headers={"Accept": "application/vnd.github+json"})
+    if tok:
+        req.add_header("Authorization", f"Bearer {tok}")
+    rel = json.load(urllib.request.urlopen(req, timeout=30))
+    apk_url = next((a["browser_download_url"] for a in rel.get("assets", [])
+                    if a["name"].endswith(".apk") and "release" in a["name"].lower()), None)
+    if not apk_url:
         apk_url = next((a["browser_download_url"] for a in rel.get("assets", [])
-                        if a["name"].endswith(".apk") and "release" in a["name"].lower()), None)
-        if not apk_url:
-            apk_url = next((a["browser_download_url"] for a in rel.get("assets", [])
-                            if a["name"].endswith(".apk")), None)
-        if not apk_url:
-            raise RuntimeError(f"no apk asset in release {rel.get('tag_name')}")
-        print(f"using manager APK: {apk_url}", file=sys.stderr)
-        data = urllib.request.urlopen(apk_url, timeout=120).read()
-        pair = find_v2_pair(data)
-        if pair is None:
-            raise RuntimeError("no v2 signing block")
-        cert = extract_cert(pair)
-        size_hex = hex(len(cert))
-        h = hashlib.sha256(cert).hexdigest()
-        print(f"cert: size={size_hex} sha256={h} subject_cn=checked-below", file=sys.stderr)
-        print(f"KSU_EXPECTED_SIZE={size_hex}")
-        print(f"KSU_EXPECTED_HASH={h}")
-    except Exception as e:
-        s, h = fail(str(e))
-        print(f"KSU_EXPECTED_SIZE={s}")
-        print(f"KSU_EXPECTED_HASH={h}")
+                        if a["name"].endswith(".apk")), None)
+    if not apk_url:
+        die(f"no apk asset in release {rel.get('tag_name')}")
+    print(f"using manager APK: {apk_url}", file=sys.stderr)
+    data = urllib.request.urlopen(apk_url, timeout=120).read()
+    pair = find_v2_pair(data)
+    if pair is None:
+        die("no v2 signing block found in APK")
+    cert = extract_cert(pair)
+    size_hex = hex(len(cert))
+    h = hashlib.sha256(cert).hexdigest()
+    print(f"cert: size={size_hex} sha256={h}", file=sys.stderr)
+    print(f"KSU_EXPECTED_SIZE={size_hex}")
+    print(f"KSU_EXPECTED_HASH={h}")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        die(f"{type(e).__name__}: {e}")
