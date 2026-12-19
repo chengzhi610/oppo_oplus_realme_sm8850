@@ -412,10 +412,13 @@ jobs:
           cd kernel_workspace/common
           wget -q https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/unicode_bypass_fix_6.1+.patch
           patch -p1 -F 3 < unicode_bypass_fix_6.1+.patch
-          if ls *.rej >/dev/null 2>&1 || find . -name '*.rej' | grep -q .; then
-            echo "::error::Unicode Bypass 补丁存在 reject，中止构建"
-            exit 1
-          fi
+          # 只检查本补丁自己的 reject（前面 zstd/lz4kd 补丁遗留的 .rej 与本步无关）
+          for f in fs/unicode/mkutf8data.c.rej fs/unicode/utf8data.c_shipped.rej; do
+            if [[ -f "$f" ]]; then
+              echo "::error::Unicode Bypass 补丁存在 reject: $f，中止构建"
+              exit 1
+            fi
+          done
 
       - name: 添加 KSU & 其他配置项
         run: |
