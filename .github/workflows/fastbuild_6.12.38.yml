@@ -7,6 +7,7 @@ env:
   SUB_VERSION: '38'
   KERNEL_NAME: 'android16-5-g8c67d4274c0a-ab14275539-4k'
   CCACHE_KEY: ccache-ecsv4-6.12.38
+  FINASU_REF: v2.3.0
 
 on:
   workflow_dispatch:
@@ -253,6 +254,8 @@ jobs:
 
       - name: 添加KernelSU
         id: ksu_version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # 进入内核工作目录
           cd kernel_workspace
@@ -290,9 +293,9 @@ jobs:
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
             sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
           elif [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
-            echo "正在配置 FinaSU (LyraVoid/FinaSU)..."
+            echo "正在配置 FinaSU (LyraVoid/FinaSU) @ ${FINASU_REF}..."
             rm -rf ./FinaSU
-            git clone --depth=1 -b dev --single-branch https://github.com/LyraVoid/FinaSU.git ./FinaSU
+            git clone --depth=1 -b "${FINASU_REF}" --single-branch https://github.com/LyraVoid/FinaSU.git ./FinaSU
             # 校验克隆完整性，防止半截仓库导致编译中段诡异失败
             for f in kernel/tools/check_susfs_inline.sh kernel/Kbuild kernel/Kconfig kernel/setup.sh kernel/Makefile; do
               if [[ ! -f ./FinaSU/$f ]]; then
@@ -303,8 +306,11 @@ jobs:
             chmod +x ./FinaSU/kernel/tools/check_susfs_inline.sh
             echo "FinaSU 克隆校验通过"
             # 动态提取最新 release manager 的签名证书（manager 升级无需手动改工作流）
-            curl -sL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/${GITHUB_REF_NAME}/other_patch/extract_finasu_cert.py" -o extract_cert.py
-            python3 extract_cert.py | tee cert_env.txt
+            curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/${GITHUB_REF_NAME}/other_patch/extract_finasu_cert.py" -o extract_cert.py
+            GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" FINASU_TAG="${FINASU_REF}" python3 extract_cert.py > cert_env.txt
+            cat cert_env.txt
+            grep -q '^KSU_EXPECTED_SIZE=' cert_env.txt
+            grep -q '^KSU_EXPECTED_HASH=' cert_env.txt
             grep KSU_EXPECTED_SIZE cert_env.txt >> $GITHUB_ENV
             grep KSU_EXPECTED_HASH cert_env.txt >> $GITHUB_ENV
             # 手动执行 setup.sh 的集成动作（挂软链 + 改 Makefile/Kconfig）
@@ -330,8 +336,8 @@ jobs:
             grep -q 'fs/nomount/Kconfig' ./common/fs/Kconfig || sed -i "/^endmenu/i source \"fs/nomount/Kconfig\"" ./common/fs/Kconfig
             echo "NoMount 已集成到 fs/nomount"
             cd ./FinaSU
-            rm -rf .git
-            KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/LyraVoid/FinaSU/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
+            # 保留 .git，让 FinaSU Kbuild 能生成完整的 KSU_VERSION_FULL（tag-sha@branch）
+            KSU_VERSION=$(expr $(git rev-list --count HEAD 2>/dev/null || echo 1) + 30000)
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
           else
@@ -743,7 +749,7 @@ jobs:
           export CC="$(pwd)/cc-wrapper" && export LD="$(pwd)/ld-wrapper" &&
           # FinaSU preinit runner 需要 out/usr/include 下的 UAPI 头，先生成（FinaSU=none 时无害）
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang" LD="ld.lld" OBJCOPY="llvm-objcopy" O=out headers_install &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" OBJCOPY="llvm-objcopy" O=out KSU_EXPECTED_SIZE=${KSU_EXPECTED_SIZE} KSU_EXPECTED_HASH=${KSU_EXPECTED_HASH} Image
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" OBJCOPY="llvm-objcopy" O=out KSU_EXPECTED_SIZE=${KSU_EXPECTED_SIZE} KSU_EXPECTED_HASH=${KSU_EXPECTED_HASH} KSU_REQUIRE_PREINIT=1 Image
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"

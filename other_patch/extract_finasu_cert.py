@@ -4,7 +4,9 @@ Outputs GitHub Actions env lines: KSU_EXPECTED_SIZE / KSU_EXPECTED_HASH.
 No fallback: on any failure the build must stop, never embed a stale cert."""
 import json, os, struct, hashlib, sys, urllib.request
 
-API = "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest"
+REPO = "LyraVoid/FinaSU"
+API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+API_TAG = f"https://api.github.com/repos/{REPO}/releases/tags/{{tag}}"
 
 def die(msg):
     print(f"::error::cert extract failed: {msg}; refusing to embed stale/hardcoded cert", file=sys.stderr)
@@ -46,10 +48,12 @@ def extract_cert(signed_block_val):
 
 def main():
     tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    req = urllib.request.Request(API, headers={"Accept": "application/vnd.github+json"})
+    tag = os.environ.get("FINASU_TAG", "").strip()
+    api = API_TAG.format(tag=tag) if tag else API_LATEST
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "dsh-finasu-cert"}
     if tok:
-        req.add_header("Authorization", f"Bearer {tok}")
-    rel = json.load(urllib.request.urlopen(req, timeout=30))
+        headers["Authorization"] = f"Bearer {tok}"
+    rel = json.load(urllib.request.urlopen(urllib.request.Request(api, headers=headers), timeout=30))
     apk_url = next((a["browser_download_url"] for a in rel.get("assets", [])
                     if a["name"].endswith(".apk") and "release" in a["name"].lower()), None)
     if not apk_url:
@@ -58,7 +62,10 @@ def main():
     if not apk_url:
         die(f"no apk asset in release {rel.get('tag_name')}")
     print(f"using manager APK: {apk_url}", file=sys.stderr)
-    data = urllib.request.urlopen(apk_url, timeout=120).read()
+    dl_headers = {"User-Agent": "dsh-finasu-cert"}
+    if tok:
+        dl_headers["Authorization"] = f"Bearer {tok}"
+    data = urllib.request.urlopen(urllib.request.Request(apk_url, headers=dl_headers), timeout=120).read()
     pair = find_v2_pair(data)
     if pair is None:
         die("no v2 signing block found in APK")
